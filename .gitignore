@@ -13,6 +13,9 @@ env/
 .env.*
 !.env.example
 
+# ChromaDB persistent storage
+chroma_db/
+
 # Test and coverage output
 .pytest_cache/
 .coverage

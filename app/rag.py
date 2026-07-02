@@ -1,6 +1,6 @@
 """一个不依赖外部大模型和向量数据库的最小 RAG 引擎。
 
-RAG 的完整名字是 Retrieval-Augmented Generation，也就是“检索增强生成”。
+RAG 的完整名字是 Retrieval-Augmented Generation，也就是"检索增强生成"。
 它通常包含 4 个步骤：
 
 1. 加载文档：把知识库中的资料读进程序。
@@ -9,21 +9,25 @@ RAG 的完整名字是 Retrieval-Augmented Generation，也就是“检索增强
 4. 生成回答：把检索到的片段作为上下文，交给大模型生成答案。
 
 这个学习版为了让代码可以直接运行，没有接 OpenAI、Ollama、Milvus、Chroma 等外部服务。
-它用“词频向量 + 余弦相似度”模拟向量检索，用一个模板函数模拟生成回答。
+它用"词频向量 + 余弦相似度"模拟向量检索，用一个模板函数模拟生成回答。
 等你理解流程后，可以把 `embed_text` 换成真正的 embedding 模型，
 把 `generate_answer` 换成真正的大模型调用。
+
+项目还提供了 ChromaRagEngine（见 rag_chroma.py），使用真实的向量数据库和 embedding 模型，
+可以通过环境变量 RAG_ENGINE=chroma 切换体验。
 """
 
 from __future__ import annotations
 
 import math
 import re
+from abc import ABC, abstractmethod
 from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 
 
-# 这个正则用于把中英文文本拆成“词”：
+# 这个正则用于把中英文文本拆成"词"：
 # - [a-zA-Z0-9_]+ 匹配英文单词、数字和下划线；
 # - [\u4e00-\u9fff] 匹配单个中文汉字。
 # 这是一个很朴素的 tokenizer，学习 RAG 流程足够用。
@@ -52,6 +56,22 @@ class SearchResult:
     score: float
 
 
+class RagEngine(ABC):
+    """RAG 引擎的抽象接口。
+
+    所有 RAG 引擎必须实现 reload 和 ask 方法。
+    这样 FastAPI 层可以统一调用，不需要关心底层用的是词频向量还是 ChromaDB。
+    """
+
+    @abstractmethod
+    def reload(self) -> int:
+        """重新加载知识库，返回 chunk 数量。"""
+
+    @abstractmethod
+    def ask(self, question: str, top_k: int = 3) -> tuple[str, list[SearchResult]]:
+        """完整执行一次 RAG 问答流程：检索 + 生成。"""
+
+
 def tokenize(text: str) -> list[str]:
     """把输入文本切成小 token。
 
@@ -63,7 +83,7 @@ def tokenize(text: str) -> list[str]:
 
 
 def embed_text(text: str) -> dict[str, float]:
-    """把文本转成一个简单的“词频向量”。
+    """把文本转成一个简单的"词频向量"。
 
     真正的 RAG 通常会使用 embedding 模型，把一句话变成几百到几千维的浮点向量。
     为了不依赖外部服务，本示例用词频来表示文本：
@@ -124,10 +144,10 @@ def split_text(text: str, chunk_size: int = 220, overlap: int = 40) -> list[str]
     return chunks
 
 
-class SimpleRagEngine:
-    """最小 RAG 引擎。
+class SimpleRagEngine(RagEngine):
+    """最小 RAG 引擎（词频向量 + 余弦相似度）。
 
-    这个类把“加载知识库、检索、生成回答”封装在一起。
+    这个类把"加载知识库、检索、生成回答"封装在一起。
     FastAPI 层只负责接收 HTTP 请求，不关心 RAG 内部细节。
     """
 

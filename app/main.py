@@ -5,26 +5,47 @@
 - 调用 RAG 引擎；
 - 把答案和引用来源返回给前端或调用方。
 
+支持两种 RAG 引擎，通过环境变量 RAG_ENGINE 切换：
+- simple（默认）：词频向量 + 余弦相似度，零外部依赖
+- chroma：ChromaDB + all-MiniLM-L6-v2 embedding 模型，真实向量检索
+
 启动命令：
     uvicorn app.main:app --reload
+
+切换引擎：
+    RAG_ENGINE=simple uvicorn app.main:app --reload
+    RAG_ENGINE=chroma uvicorn app.main:app --reload
 """
 
+import os
 from pathlib import Path
 
 from fastapi import FastAPI
 from pydantic import BaseModel, Field
 
-from app.rag import SimpleRagEngine
+from app.rag import RagEngine, SimpleRagEngine
 
 
 # 计算项目根目录。
-# 当前文件路径是 fastapi-rag-demo/app/main.py，
-# parent.parent 就是 fastapi-rag-demo。
+# 当前文件路径是 fastapi-rag/app/main.py，
+# parent.parent 就是 fastapi-rag。
 BASE_DIR = Path(__file__).resolve().parent.parent
 
 # data 目录就是我们的本地知识库。
 # 你可以把 .md 或 .txt 文件放进去，然后调用 /reload 重新加载。
 KNOWLEDGE_DIR = BASE_DIR / "data"
+
+# 通过环境变量选择 RAG 引擎。
+# 默认使用 simple（词频向量），切换到 chroma 需要安装 chromadb。
+RAG_ENGINE_TYPE = os.getenv("RAG_ENGINE", "simple")  # "simple" | "chroma"
+
+if RAG_ENGINE_TYPE == "chroma":
+    from app.rag_chroma import ChromaRagEngine
+
+    CHROMA_DIR = BASE_DIR / "chroma_db"
+    rag_engine: RagEngine = ChromaRagEngine(KNOWLEDGE_DIR, CHROMA_DIR)
+else:
+    rag_engine: RagEngine = SimpleRagEngine(KNOWLEDGE_DIR)
 
 
 class AskRequest(BaseModel):
@@ -56,17 +77,20 @@ class ReloadResponse(BaseModel):
     chunk_count: int = Field(..., description="重载后索引中的 chunk 数量")
 
 
+class EnginesResponse(BaseModel):
+    """引擎信息接口的响应体。"""
+
+    current: str = Field(..., description="当前使用的引擎名称")
+    available: list[str] = Field(..., description="可用的引擎列表")
+
+
 # 创建 FastAPI 应用实例。
 # title 和 description 会展示在 /docs 自动接口文档中。
 app = FastAPI(
-    title="Minimal FastAPI RAG Demo",
-    description="一个用于学习 RAG 流程的最小 FastAPI 示例",
-    version="0.1.0",
+    title="FastAPI RAG Demo",
+    description="一个用于学习 RAG 流程的 FastAPI 示例 — 支持词频向量引擎和 ChromaDB 向量引擎切换",
+    version="0.2.0",
 )
-
-# 创建全局 RAG 引擎。
-# 应用启动时会自动扫描 data 目录并建立内存索引。
-rag_engine = SimpleRagEngine(KNOWLEDGE_DIR)
 
 
 @app.get("/health")
@@ -79,12 +103,22 @@ async def health() -> dict[str, str]:
     return {"status": "ok"}
 
 
+@app.get("/engines", response_model=EnginesResponse)
+async def engines() -> EnginesResponse:
+    """查看当前 RAG 引擎和可用选项。
+
+    返回当前激活的引擎名称（simple 或 chroma）和所有可用引擎列表。
+    """
+
+    return EnginesResponse(current=RAG_ENGINE_TYPE, available=["simple", "chroma"])
+
+
 @app.post("/reload", response_model=ReloadResponse)
 async def reload_knowledge_base() -> ReloadResponse:
     """重新加载知识库。
 
     修改 data 目录中的 .md 或 .txt 文件后，不需要重启服务，
-    调用这个接口即可把新内容重新读入内存。
+    调用这个接口即可把新内容重新读入内存（或 ChromaDB）。
     """
 
     chunk_count = rag_engine.reload()
@@ -100,6 +134,8 @@ async def ask(request: AskRequest) -> AskResponse:
     2. 检索最相关的知识片段；
     3. 根据片段组织答案；
     4. 返回答案和引用来源。
+
+    无论使用 simple 还是 chroma 引擎，接口行为完全一致。
     """
 
     answer, results = rag_engine.ask(
